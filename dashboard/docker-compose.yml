@@ -1,0 +1,66 @@
+# GridShift local observability stack.
+#
+#   scheduler  -> runs `gridshift serve` (metrics on :7860), evaluating the gate
+#                 every 15s against the (offline) synthetic Australian grid.
+#   prometheus -> scrapes the scheduler's /metrics (:9090).
+#   grafana    -> auto-provisioned datasource + dashboard (:3000, anonymous).
+#
+# Zero cost, no cloud account, no token required. `docker compose up` and open
+# http://localhost:3000. Add a CARBON_API_TOKEN in .env to switch to live data.
+
+name: gridshift
+
+services:
+  scheduler:
+    build:
+      context: ../scheduler
+    image: gridshift-scheduler:local
+    # No --synthetic: the provider auto-selects. With no CARBON_API_TOKEN it uses
+    # the offline synthetic model; set a token in .env to use live grid data.
+    command:
+      - serve
+      - --host=0.0.0.0
+      - --port=7860
+      - --threshold=${CARBON_THRESHOLD:-350}
+      - --max-defer=${MAX_DEFER:-18h}
+      - --region=${CARBON_REGION:-AU-NSW}
+      - --interval=15
+      - --deploy-energy-kwh=${DEPLOY_ENERGY_KWH:-0.5}
+    environment:
+      CARBON_API_TOKEN: ${CARBON_API_TOKEN:-}
+      CARBON_REGION: ${CARBON_REGION:-AU-NSW}
+    ports:
+      - "7860:7860"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=6h
+    ports:
+      - "9090:9090"
+    depends_on:
+      - scheduler
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      # Anonymous access so the demo needs no login. Admin creds kept for editing.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_SECURITY_ADMIN_USER: "admin"
+      GF_SECURITY_ADMIN_PASSWORD: "admin"
+      GF_USERS_DEFAULT_THEME: "dark"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/gridshift.json"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped

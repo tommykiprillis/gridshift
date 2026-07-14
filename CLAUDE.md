@@ -46,14 +46,17 @@ gridshift/
 │   ├── main.bicep          # Container Apps env + app (scale-to-zero) + Log Analytics
 │   ├── main.bicepparam     # parameters (image, region, threshold)
 │   └── deploy.md           # exact `az deployment` commands + cost guardrails
-├── dashboard/              # observability (Prometheus + Grafana) — later prompt
+├── dashboard/              # observability: docker-compose scheduler + Prometheus + Grafana
+│   ├── docker-compose.yml  # zero-cost local stack (auto-provisioned Grafana)
+│   ├── prometheus/         # scrape config
+│   └── grafana/            # provisioned datasource + pre-built dashboard
 └── .github/workflows/      # CI/CD + security pipelines
     ├── carbon-aware-deploy.yml  # gate on gridshift check -> deploy or defer
     └── security.yml             # Trivy (fs + image) + Gitleaks + Bicep lint
 ```
 
-Implemented so far: `scheduler/`, `infra/`, and `.github/workflows/`. `dashboard/`
-is filled in by subsequent work.
+All four areas are implemented: `scheduler/`, `infra/`, `dashboard/`, and
+`.github/workflows/`.
 
 ---
 
@@ -201,11 +204,32 @@ step can fail fast.
 
 ## Metrics exposed at `/metrics`
 
-| Metric                                  | Type    | Meaning                                   |
-| --------------------------------------- | ------- | ----------------------------------------- |
-| `gridshift_carbon_intensity_gco2_kwh`   | Gauge   | Current grid carbon intensity (by region) |
-| `gridshift_forecast_min_gco2_kwh`       | Gauge   | Minimum forecast intensity over horizon   |
-| `gridshift_threshold_gco2_kwh`          | Gauge   | Configured carbon threshold               |
-| `gridshift_deploy_now`                  | Gauge   | 1 if latest decision is DEPLOY_NOW else 0 |
-| `gridshift_deferrals_total`             | Counter | Running count of DEFER decisions          |
-| `gridshift_checks_total`                | Counter | Total gate checks performed               |
+| Metric                                       | Type    | Meaning                                        |
+| -------------------------------------------- | ------- | ---------------------------------------------- |
+| `gridshift_carbon_intensity_gco2_kwh`        | Gauge   | Current grid carbon intensity (by region)      |
+| `gridshift_forecast_min_gco2_kwh`            | Gauge   | Minimum forecast intensity over horizon        |
+| `gridshift_forecast_intensity_gco2_kwh`      | Gauge   | Forecast curve by hours-ahead (`horizon_h`)    |
+| `gridshift_threshold_gco2_kwh`               | Gauge   | Configured carbon threshold                    |
+| `gridshift_deploy_now`                       | Gauge   | 1 if latest decision is DEPLOY_NOW else 0      |
+| `gridshift_emissions_intensity_delta_gco2_kwh` | Gauge | Per-kWh saving of the latest decision          |
+| `gridshift_deploy_energy_kwh`                | Gauge   | Assumed energy per deployment (estimates)      |
+| `gridshift_emissions_avoided_grams_total`    | Counter | Estimated cumulative CO₂ avoided by deferring  |
+| `gridshift_deferrals_total`                  | Counter | Running count of DEFER decisions               |
+| `gridshift_checks_total`                     | Counter | Total gate checks performed                    |
+
+### Emissions-avoided estimate
+
+On a `DEFER`, the per-kWh saving is `current − mean(cleaner window)` gCO₂/kWh.
+Multiplied by an assumed per-deployment energy (`--deploy-energy-kwh`, default
+0.5 kWh) it gives grams of CO₂ avoided, accumulated in
+`gridshift_emissions_avoided_grams_total`. It is an **estimate** — each recorded
+DEFER adds its projected saving (in the always-on server this accumulates as an
+ongoing estimate while the grid stays dirty).
+
+### Observability stack (`dashboard/`)
+
+`docker compose up` in `dashboard/` runs the scheduler (serve mode), Prometheus
+(scraping `scheduler:7860/metrics`), and Grafana with an auto-provisioned
+datasource and a pre-built dashboard (anonymous access on
+`http://localhost:3000`). Panels: current intensity, 24h forecast curve,
+DEPLOY/DEFER over time, and estimated emissions avoided.

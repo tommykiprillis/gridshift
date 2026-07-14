@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: gridshift-scheduler
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["scheduler:7860"]
+        labels:
+          service: gridshift

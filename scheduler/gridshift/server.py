@@ -21,9 +21,10 @@ from .models import Decision
 class GateState:
     """Thread-safe holder for the latest decision, refreshed in the background."""
 
-    def __init__(self, provider, config: GateConfig) -> None:
+    def __init__(self, provider, config: GateConfig, deploy_energy_kwh: float = 0.5) -> None:
         self._provider = provider
         self._config = config
+        self._deploy_energy_kwh = deploy_energy_kwh
         self._lock = threading.Lock()
         self._latest: Decision | None = None
 
@@ -42,7 +43,8 @@ class GateState:
             current, forecast, self._config,
             provider_name=getattr(self._provider, "name", "unknown"),
         )
-        m.record_decision(decision, forecast_min=forecast.min_intensity)
+        m.record_forecast(forecast)
+        m.record_decision(decision, deploy_energy_kwh=self._deploy_energy_kwh)
         with self._lock:
             self._latest = decision
         return decision
@@ -101,9 +103,10 @@ def serve(
     host: str = "0.0.0.0",
     port: int = 7860,
     interval: float = 60.0,
+    deploy_energy_kwh: float = 0.5,
 ) -> None:
     """Run the metrics server until interrupted (blocking)."""
-    state = GateState(provider, config)
+    state = GateState(provider, config, deploy_energy_kwh=deploy_energy_kwh)
     # Prime metrics once so the first scrape has data.
     try:
         state.refresh()

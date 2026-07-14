@@ -16,6 +16,10 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
+# Env files (never commit real tokens); keep the *.example templates
+.env
+**/.env
+
 # Tooling
 *.log
 .DS_Store

@@ -96,9 +96,12 @@ def _emit_github_output(result: dict) -> None:
         fh.write("\n".join(lines) + "\n")
 
 
-def _decision_to_dict(decision) -> dict:
+def _decision_to_dict(decision, deploy_energy_kwh: float = 0.5) -> dict:
     result = decision.model_dump(mode="json")
     result["should_deploy"] = decision.should_deploy
+    result["intensity_delta"] = decision.intensity_delta
+    result["deploy_energy_kwh"] = deploy_energy_kwh
+    result["estimated_grams_avoided"] = decision.estimated_grams_avoided(deploy_energy_kwh)
     return result
 
 
@@ -125,6 +128,9 @@ def check(
     fail_on_defer: bool = typer.Option(
         False, "--fail-on-defer", help="Exit non-zero (2) when the decision is DEFER."
     ),
+    deploy_energy_kwh: float = typer.Option(
+        0.5, "--deploy-energy-kwh", help="Assumed energy per deployment (kWh) for emissions estimates."
+    ),
 ) -> None:
     """Decide whether to deploy now or defer to a cleaner-grid window."""
     provider = _build_provider(region, synthetic)
@@ -137,11 +143,17 @@ def check(
     decision = decide(
         current, forecast, config, provider_name=getattr(provider, "name", "unknown")
     )
-    m.record_decision(decision, forecast_min=forecast.min_intensity)
+    m.record_forecast(forecast)
+    m.record_decision(decision, deploy_energy_kwh=deploy_energy_kwh)
 
-    result = _decision_to_dict(decision)
+    result = _decision_to_dict(decision, deploy_energy_kwh)
 
     typer.echo(decision.summary())
+    if decision.action is GateAction.DEFER and decision.intensity_delta > 0:
+        typer.echo(
+            f"  est. saving: {decision.intensity_delta:.0f} gCO2/kWh x "
+            f"{deploy_energy_kwh:g} kWh = {result['estimated_grams_avoided']:.0f} gCO2 avoided"
+        )
     typer.echo(f"  provider: {decision.provider}")
 
     if json_out is not None:
@@ -223,13 +235,19 @@ def serve(
     interval: float = typer.Option(
         60.0, "--interval", help="Seconds between background re-evaluations."
     ),
+    deploy_energy_kwh: float = typer.Option(
+        0.5, "--deploy-energy-kwh", help="Assumed energy per deployment (kWh) for emissions estimates."
+    ),
 ) -> None:
     """Run the Prometheus /metrics HTTP server (blocking)."""
     from .server import serve as run_server
 
     provider = _build_provider(region, synthetic)
     config = GateConfig(threshold=threshold, max_defer=parse_duration(max_defer))
-    run_server(provider, config, host=host, port=port, interval=interval)
+    run_server(
+        provider, config, host=host, port=port, interval=interval,
+        deploy_energy_kwh=deploy_energy_kwh,
+    )
 
 
 def main() -> None:  # pragma: no cover - console-script convenience

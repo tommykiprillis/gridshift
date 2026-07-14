@@ -128,6 +128,21 @@ class Decision(BaseModel):
     def should_deploy(self) -> bool:
         return self.action is GateAction.DEPLOY_NOW
 
+    @property
+    def intensity_delta(self) -> float:
+        """Per-kWh carbon saving from deferring (gCO₂/kWh).
+
+        The difference between deploying now and deploying in the cleaner window
+        (mean of that window). Zero when we deploy now / have no cleaner window.
+        """
+        if self.action is GateAction.DEFER and self.next_window is not None:
+            return round(max(0.0, self.current_intensity - self.next_window.mean_intensity), 1)
+        return 0.0
+
+    def estimated_grams_avoided(self, deploy_energy_kwh: float) -> float:
+        """Estimated CO₂ avoided (grams) for a deployment of the given energy."""
+        return round(self.intensity_delta * deploy_energy_kwh, 1)
+
     def summary(self) -> str:
         """A human-readable one-to-three line summary of the decision.
 
