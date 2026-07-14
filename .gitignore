@@ -23,3 +23,9 @@ htmlcov/
 # GridShift local artifacts
 gridshift-decision.json
 *.decision.json
+decision.json
+sim_decision.json
+
+# Bicep compiled output (ARM JSON is a build artifact; source of truth is .bicep)
+infra/main.json
+infra/*.arm.json

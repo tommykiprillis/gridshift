@@ -3,7 +3,9 @@
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /app
 
@@ -11,6 +13,10 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY gridshift ./gridshift
 RUN pip install --no-cache-dir .
+
+# DevSecOps: run as an unprivileged user, never root (Trivy AVD-DS-0002).
+RUN useradd --create-home --uid 10001 appuser
+USER appuser
 
 # By default run offline with the synthetic provider (no token needed).
 # Provide CARBON_API_TOKEN / CARBON_REGION to use live ElectricityMaps data.

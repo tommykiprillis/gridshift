@@ -1,0 +1,182 @@
+name: Carbon-Aware Deploy
+
+# Deploys the GridShift scheduler only when the grid is clean enough. The gate
+# job runs `gridshift check`, parses the decision, and downstream jobs branch on
+# it: DEPLOY_NOW -> build + (optionally) update the Container App; DEFER -> skip
+# and report the next low-carbon window.
+#
+# Safe with NO secrets configured: the Azure call is a no-op unless the
+# AZURE_CREDENTIALS secret is present.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      threshold:
+        description: "Carbon threshold (gCO2/kWh)"
+        default: "350"
+        required: false
+      max_defer:
+        description: "Maximum defer window (e.g. 6h, 90m)"
+        default: "6h"
+        required: false
+  schedule:
+    # Re-evaluate the grid every 3 hours so a deferred deploy gets another chance.
+    - cron: "0 */3 * * *"
+
+permissions:
+  contents: read
+
+env:
+  CARBON_THRESHOLD: "350"
+  MAX_DEFER: "6h"
+  IMAGE_NAME: "gridshift-scheduler"
+  AZURE_RESOURCE_GROUP: "gridshift-rg"
+  CONTAINER_APP_NAME: "gridshift-scheduler"
+
+jobs:
+  carbon-gate:
+    name: Carbon gate (check + parse)
+    runs-on: ubuntu-latest
+    outputs:
+      action: ${{ steps.decision.outputs.action }}
+      should_deploy: ${{ steps.decision.outputs.should_deploy }}
+      region: ${{ steps.decision.outputs.region }}
+      current_intensity: ${{ steps.decision.outputs.current_intensity }}
+      threshold: ${{ steps.decision.outputs.threshold }}
+      reason: ${{ steps.decision.outputs.reason }}
+      window_start: ${{ steps.decision.outputs.window_start }}
+      window_min: ${{ steps.decision.outputs.window_min }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install the scheduler
+        run: pip install ./scheduler
+
+      - name: Run gridshift check
+        id: check
+        run: |
+          THRESH="${{ github.event.inputs.threshold || env.CARBON_THRESHOLD }}"
+          DEFER="${{ github.event.inputs.max_defer || env.MAX_DEFER }}"
+          echo "Checking grid: threshold=${THRESH} gCO2/kWh, max-defer=${DEFER}"
+          python -m gridshift check \
+            --threshold "${THRESH}" \
+            --max-defer "${DEFER}" \
+            --json-out decision.json
+          echo "----- decision.json -----"
+          cat decision.json
+
+      - name: Parse decision into outputs
+        id: decision
+        run: |
+          # Parse the machine-readable JSON decision into step outputs so the
+          # deploy / defer jobs can branch on it.
+          action=$(jq -r '.action' decision.json)
+          should_deploy=$(jq -r '.should_deploy' decision.json)
+          region=$(jq -r '.region' decision.json)
+          current_intensity=$(jq -r '.current_intensity' decision.json)
+          threshold=$(jq -r '.threshold' decision.json)
+          reason=$(jq -r '.reason' decision.json)
+          window_start=$(jq -r '.next_window.start // "n/a"' decision.json)
+          window_min=$(jq -r '.next_window.min_intensity // "n/a"' decision.json)
+          {
+            echo "action=${action}"
+            echo "should_deploy=${should_deploy}"
+            echo "region=${region}"
+            echo "current_intensity=${current_intensity}"
+            echo "threshold=${threshold}"
+            echo "reason=${reason}"
+            echo "window_start=${window_start}"
+            echo "window_min=${window_min}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Parsed decision: ${action} (should_deploy=${should_deploy})"
+
+      - name: Write job summary
+        run: |
+          {
+            echo "### GridShift carbon gate"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Decision | **${{ steps.decision.outputs.action }}** |"
+            echo "| Region | ${{ steps.decision.outputs.region }} |"
+            echo "| Current | ${{ steps.decision.outputs.current_intensity }} gCO2/kWh |"
+            echo "| Threshold | ${{ steps.decision.outputs.threshold }} gCO2/kWh |"
+            echo "| Reason | ${{ steps.decision.outputs.reason }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload decision artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: carbon-decision
+          path: decision.json
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy (grid is clean)
+    needs: carbon-gate
+    if: needs.carbon-gate.outputs.action == 'DEPLOY_NOW'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Gate result
+        run: |
+          echo "::notice title=Deploying::Grid at ${{ needs.carbon-gate.outputs.current_intensity }} gCO2/kWh is within the ${{ needs.carbon-gate.outputs.threshold }} gCO2/kWh threshold — proceeding."
+
+      - name: Build scheduler image
+        run: |
+          TAG="${GITHUB_SHA::7}"
+          docker build -t "${IMAGE_NAME}:${TAG}" ./scheduler
+          docker image ls "${IMAGE_NAME}:${TAG}"
+
+      - name: Update Azure Container App (no-op without credentials)
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          IMAGE_REF: "${{ env.IMAGE_NAME }}:${{ github.sha }}"
+        run: |
+          if [ -z "${AZURE_CREDENTIALS}" ]; then
+            echo "::notice title=Azure deploy skipped::AZURE_CREDENTIALS not set — skipping 'az containerapp update' (cloud no-op). The image was built and is ready to push once credentials are configured."
+            exit 0
+          fi
+          echo "AZURE_CREDENTIALS present — logging in and updating the Container App."
+          CLIENT_ID=$(echo "${AZURE_CREDENTIALS}" | jq -r .clientId)
+          CLIENT_SECRET=$(echo "${AZURE_CREDENTIALS}" | jq -r .clientSecret)
+          TENANT_ID=$(echo "${AZURE_CREDENTIALS}" | jq -r .tenantId)
+          az login --service-principal -u "${CLIENT_ID}" -p "${CLIENT_SECRET}" --tenant "${TENANT_ID}" >/dev/null
+          az extension add --name containerapp --upgrade --only-show-errors || true
+          az containerapp update \
+            --name "${CONTAINER_APP_NAME}" \
+            --resource-group "${AZURE_RESOURCE_GROUP}" \
+            --image "${IMAGE_REF}"
+          echo "Container App updated to ${IMAGE_REF}."
+
+  defer:
+    name: Defer (grid too dirty)
+    needs: carbon-gate
+    if: needs.carbon-gate.outputs.action == 'DEFER'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain deferral
+        run: |
+          echo "::warning title=Deployment deferred::Grid is too carbon-intensive right now — skipping deploy."
+          echo "Current:   ${{ needs.carbon-gate.outputs.current_intensity }} gCO2/kWh"
+          echo "Threshold: ${{ needs.carbon-gate.outputs.threshold }} gCO2/kWh"
+          echo "Reason:    ${{ needs.carbon-gate.outputs.reason }}"
+          echo "Next low-carbon window: ${{ needs.carbon-gate.outputs.window_start }} (min ${{ needs.carbon-gate.outputs.window_min }} gCO2/kWh)"
+          echo "No deployment performed. GridShift will reconsider on the next scheduled run (every 3h) or on the next push / manual dispatch."
+          {
+            echo "### GridShift deferred deployment"
+            echo ""
+            echo "Grid at **${{ needs.carbon-gate.outputs.current_intensity }} gCO2/kWh** exceeds the **${{ needs.carbon-gate.outputs.threshold }} gCO2/kWh** threshold."
+            echo ""
+            echo "- Next clean window: **${{ needs.carbon-gate.outputs.window_start }}** (min ${{ needs.carbon-gate.outputs.window_min }} gCO2/kWh)"
+            echo "- Will reconsider on the next scheduled run (every 3h) or manual dispatch."
+          } >> "$GITHUB_STEP_SUMMARY"

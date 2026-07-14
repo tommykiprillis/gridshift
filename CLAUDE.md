@@ -41,14 +41,19 @@ gridshift/
 │   │   └── cli.py          # typer CLI: check / forecast / serve
 │   ├── tests/              # pytest: curve shape, gate boundaries, next-window
 │   ├── pyproject.toml
-│   └── Dockerfile          # serve/metrics mode, port 7860
-├── infra/                  # infrastructure-as-code (Terraform) — later prompt
+│   └── Dockerfile          # serve/metrics mode, port 7860 (non-root)
+├── infra/                  # infrastructure-as-code (Azure Bicep)
+│   ├── main.bicep          # Container Apps env + app (scale-to-zero) + Log Analytics
+│   ├── main.bicepparam     # parameters (image, region, threshold)
+│   └── deploy.md           # exact `az deployment` commands + cost guardrails
 ├── dashboard/              # observability (Prometheus + Grafana) — later prompt
-└── .github/workflows/      # carbon-gated CI/CD pipelines — later prompt
+└── .github/workflows/      # CI/CD + security pipelines
+    ├── carbon-aware-deploy.yml  # gate on gridshift check -> deploy or defer
+    └── security.yml             # Trivy (fs + image) + Gitleaks + Bicep lint
 ```
 
-Only `scheduler/` is implemented in this prompt. The other directories are part
-of the intended layout and are filled in by subsequent work.
+Implemented so far: `scheduler/`, `infra/`, and `.github/workflows/`. `dashboard/`
+is filled in by subsequent work.
 
 ---
 
@@ -66,8 +71,34 @@ of the intended layout and are filled in by subsequent work.
 | Container          | Docker (serve mode on port 7860)                             |
 | Carbon data (real) | ElectricityMaps free API (`AU-*` zones), token via env       |
 | Carbon data (demo) | Built-in `SyntheticCarbonProvider` (offline diurnal model)   |
-| Infra (later)      | Terraform                                                     |
+| Infra              | Azure Bicep → Container Apps (Consumption) + Log Analytics    |
+| CI/CD              | GitHub Actions (carbon-aware deploy gate)                    |
+| Security           | Trivy (fs + image), Gitleaks, Bicep lint — free/OSS          |
 | Observability      | Prometheus scrape of `/metrics` + Grafana dashboard          |
+
+### Infrastructure (`infra/`)
+
+Azure **Bicep** provisions a **Container Apps** environment on the Consumption
+plan (serverless, **scale-to-zero** — `minReplicas: 0`), a Container App running
+the scheduler image (0.25 vCPU / 0.5 GiB), and a **Log Analytics** workspace with
+capped ingestion. Parameters: `image`, `location`, `carbonThreshold`,
+`carbonRegion`. Designed to stay inside the Azure Container Apps free monthly
+grant. **Nothing deploys automatically** — see [`infra/deploy.md`](infra/deploy.md)
+for the exact `az deployment` commands and the required spending-limit / $0-budget
+guardrails. Validate locally with `bicep lint infra/main.bicep` and
+`bicep build infra/main.bicep`.
+
+### CI/CD & security (`.github/workflows/`)
+
+- **`carbon-aware-deploy.yml`** — on push to `main`, `workflow_dispatch`, and a
+  3-hourly cron. Runs `gridshift check`, parses the JSON decision into job
+  outputs, then branches: **DEPLOY_NOW** builds the image and (only if the
+  `AZURE_CREDENTIALS` secret exists) runs `az containerapp update`; **DEFER**
+  prints the next low-carbon window and skips. Passes with **no secrets** — the
+  cloud call no-ops when `AZURE_CREDENTIALS` is absent.
+- **`security.yml`** — Trivy filesystem scan (vuln + secret + misconfig) and
+  image scan, both failing on HIGH/CRITICAL; Gitleaks secret scan over full
+  history; and a Bicep lint + build job. All free, open-source actions/tools.
 
 ### Provider selection
 
