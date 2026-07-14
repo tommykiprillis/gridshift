@@ -115,6 +115,9 @@ python -m venv .venv
 # macOS/Linux:  source .venv/bin/activate
 pip install -e ".[dev]"
 
+# If the `gridshift` command isn't on your PATH, use `python -m gridshift ...`
+# (equivalent, PATH-independent) in place of `gridshift ...` below.
+
 # --- Demo (offline, no token, synthetic provider) ---
 
 # Decide now vs defer; prints a summary and writes JSON for CI to parse

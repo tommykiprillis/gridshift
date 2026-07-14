@@ -18,9 +18,14 @@ pip install -e ".[dev]"
 
 ## Commands
 
+> If the `gridshift` command isn't found (its install dir isn't on your `PATH`),
+> use the PATH-independent form `python -m gridshift ...` — it's equivalent.
+
 ```bash
 # Decide now vs defer (synthetic provider, no token required)
 gridshift check --threshold 350 --max-defer 12h
+# ...or, equivalently, PATH-independent:
+python -m gridshift check --threshold 350 --max-defer 12h
 
 # Force offline synthetic provider explicitly and print JSON
 gridshift check --synthetic --json
